@@ -49,6 +49,8 @@ def stage_variant(source, destination, variant):
         if len(relative.parts) == 1 and relative.name not in {
             "manifest.json", "tokenizer.json", "text-embeddings.f2", "style-embeddings.f2",
             "step-tables.f2", "duration-weights.f32",
+            # Smaller encodings written by Conversion/V5/pack_compact.py.
+            "text-embeddings.q8", "style-embeddings.q8", "duration-weights.f16",
         }:
             raise ValueError(f"Unexpected model file: {relative}")
         if len(relative.parts) > 1 and not relative.parts[0].endswith(".mlmodelc"):
