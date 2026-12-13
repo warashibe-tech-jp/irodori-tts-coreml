@@ -111,7 +111,7 @@ public struct IrodoriV5Markup {
     func render(_ part: Substring) -> String {
         guard !part.isEmpty, let first = spans[part.startIndex],
               let last = spans[part.index(before: part.endIndex)] else { return "" }
-        return first.prefix + source[first.start..<last.end] + last.suffix
+        return first.prefix + String(source[first.start..<last.end]) + last.suffix
     }
 }
 
