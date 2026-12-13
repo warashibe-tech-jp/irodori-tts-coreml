@@ -113,7 +113,9 @@ struct V5DistributionManifest: Decodable {
                       supplied.contains(role + "/model.mil"),
                       supplied.contains(role + "/weights/weight.bin") else { throw IrodoriV5DownloadError.invalidManifest }
             } else {
-                guard supplied.contains(role) else { throw IrodoriV5DownloadError.invalidManifest }
+                guard TrialModelManifest.supplies(role, where: supplied.contains) else {
+                    throw IrodoriV5DownloadError.invalidManifest
+                }
             }
         }
         _ = try Self.size(of: value.files)

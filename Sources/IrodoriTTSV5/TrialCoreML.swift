@@ -360,27 +360,58 @@ struct TrialCondition {
 @available(iOS 18.0, *)
 struct TrialEmbeddings {
     static let slots = 32
+    private static let headerBytes = 16
     private let table: Data
     private let rowWidth = 768
+    private let rows: Int
+    private let quantized: Bool
 
+    /// Reads the FP16 table at `url`, or the compact INT8 table (`.q8`) that replaces it.
+    /// A `.q8` file is "IRQ8", version 1, rows and width as little-endian UInt32,
+    /// one Float32 scale per row, then rows x width Int8 values.
     init(url: URL) throws {
-        table = try Data(contentsOf: url, options: .alwaysMapped)
-        guard !table.isEmpty, table.count.isMultiple(of: rowWidth * 2) else {
-            throw IrodoriV5Error.model("埋め込みテーブルを読み取れません。")
+        let compact = url.deletingPathExtension().appendingPathExtension("q8")
+        quantized = !FileManager.default.fileExists(atPath: url.path)
+            && FileManager.default.fileExists(atPath: compact.path)
+        table = try Data(contentsOf: quantized ? compact : url, options: .alwaysMapped)
+        if quantized {
+            guard table.count > Self.headerBytes else { throw IrodoriV5Error.model("埋め込みテーブルを読み取れません。") }
+            let header = table.withUnsafeBytes { bytes in
+                (0..<4).map { UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self)) }
+            }
+            rows = Int(header[2])
+            // "IRQ8" read as a little-endian word.
+            guard header[0] == 0x3851_5249, header[1] == 1, Int(header[3]) == rowWidth, rows > 0,
+                  table.count == Self.headerBytes + rows * (4 + rowWidth) else {
+                throw IrodoriV5Error.model("埋め込みテーブルを読み取れません。")
+            }
+        } else {
+            guard !table.isEmpty, table.count.isMultiple(of: rowWidth * 2) else {
+                throw IrodoriV5Error.model("埋め込みテーブルを読み取れません。")
+            }
+            rows = table.count / (rowWidth * 2)
         }
     }
 
     func encode(_ ids: [Int], with model: MLModel, slots: Int = Self.slots) throws -> TrialCondition {
         let rowBytes = rowWidth * MemoryLayout<Float16>.stride
-        guard ids.count > 1, ids.count <= slots,
-              ids.allSatisfy({ (0..<(table.count / rowBytes)).contains($0) }) else {
+        guard ids.count > 1, ids.count <= slots, ids.allSatisfy({ (0..<rows).contains($0) }) else {
             throw IrodoriV5Error.input("入力を\(slots)トークン以内に短くしてください。")
         }
         let embeddings = try trialArray([1, slots, rowWidth])
         memset(embeddings.dataPointer, 0, embeddings.count * 2)
         table.withUnsafeBytes { source in
             for (row, token) in ids.enumerated() {
-                memcpy(embeddings.dataPointer + row * rowBytes, source.baseAddress! + token * rowBytes, rowBytes)
+                guard quantized else {
+                    memcpy(embeddings.dataPointer + row * rowBytes, source.baseAddress! + token * rowBytes, rowBytes)
+                    continue
+                }
+                let scale = Float(bitPattern: UInt32(littleEndian: source.loadUnaligned(
+                    fromByteOffset: Self.headerBytes + token * 4, as: UInt32.self)))
+                let values = (source.baseAddress! + Self.headerBytes + rows * 4 + token * rowWidth)
+                    .assumingMemoryBound(to: Int8.self)
+                let target = (embeddings.dataPointer + row * rowBytes).assumingMemoryBound(to: Float16.self)
+                for column in 0..<rowWidth { target[column] = Float16(Float(values[column]) * scale) }
             }
         }
         var mask = [Float16](repeating: 0, count: slots)

@@ -172,8 +172,20 @@ struct TrialModelManifest: Decodable, Sendable {
         "decoder_stage_3_2d_fixed_w3360.mlmodelc",
     ]
 
+    /// Compact bundles replace these files with a smaller encoding of the same data.
+    static let compactFiles = [
+        "text-embeddings.f2": "text-embeddings.q8", "style-embeddings.f2": "style-embeddings.q8",
+        "duration-weights.f32": "duration-weights.f16",
+    ]
+
+    static func supplies(_ role: String, where exists: (String) -> Bool) -> Bool {
+        exists(role) || compactFiles[role].map(exists) == true
+    }
+
     static func load(from root: URL, definition: URL? = nil) throws -> TrialModelManifest {
-        guard requiredFiles.allSatisfy({ FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }) else {
+        guard requiredFiles.allSatisfy({ role in
+            supplies(role) { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }
+        }) else {
             throw IrodoriV5Error.missingModels
         }
         let url = definition ?? root.appendingPathComponent("manifest.json")

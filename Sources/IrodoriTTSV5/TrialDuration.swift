@@ -11,7 +11,7 @@ struct TrialDuration {
     private let weights: Data
 
     init(url: URL) throws {
-        weights = try Data(contentsOf: url, options: .alwaysMapped)
+        weights = try Self.load(url)
         let width = Self.width
         let modulation = 3 * width
         let blockWeights = width + modulation * Self.speakerWidth + modulation + modulation * Self.textWidth + 3 * width * width
@@ -19,6 +19,31 @@ struct TrialDuration {
         guard weights.count == count * MemoryLayout<Float>.stride else {
             throw IrodoriV5Error.model("長さ予測の重みが一致しません。")
         }
+    }
+
+    /// Compact bundles ship `.f16`. BLAS needs FP32, so the expanded copy is written
+    /// beside it once and mapped afterwards; a read-only folder keeps it in memory.
+    private static func load(_ url: URL) throws -> Data {
+        if FileManager.default.fileExists(atPath: url.path) {
+            return try Data(contentsOf: url, options: .alwaysMapped)
+        }
+        let half = try Data(contentsOf: url.deletingPathExtension().appendingPathExtension("f16"), options: .alwaysMapped)
+        let count = half.count / MemoryLayout<UInt16>.stride
+        var full = Data(count: count * MemoryLayout<Float>.stride)
+        full.withUnsafeMutableBytes { output in
+            half.withUnsafeBytes { input in
+                let target = output.bindMemory(to: Float.self)
+                for index in 0..<count {
+                    target[index] = Float(Float16(bitPattern: UInt16(littleEndian: input.loadUnaligned(
+                        fromByteOffset: index * 2, as: UInt16.self))))
+                }
+            }
+        }
+        if (try? full.write(to: url, options: .atomic)) != nil,
+           let mapped = try? Data(contentsOf: url, options: .alwaysMapped) {
+            return mapped
+        }
+        return full
     }
 
     func predict(text: TrialCondition, speaker: TrialCondition?, style: TrialCondition?) throws -> Float {
